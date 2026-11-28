@@ -33,6 +33,8 @@ public class LauncherActivity extends Activity {
     private static final int REQ_PICK_IPK = 1001;
     private static final int REQ_CAMERA_PERM = 1002;
     private static final int MENU_INSTALL_ID = 1;
+    private static final int MENU_STORE_ID = 2;
+    private static final int MENU_SETTINGS_ID = 3;
 
     private IpkInstaller.GameEntry pendingCameraGame = null;
 
@@ -106,6 +108,12 @@ public class LauncherActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        refreshGames();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleIncomingIntent(intent);
@@ -119,15 +127,35 @@ public class LauncherActivity extends Activity {
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
-        MenuItem item = menu.add(0, MENU_INSTALL_ID, 0, "Install IPK");
-        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        MenuItem storeItem = menu.add(0, MENU_STORE_ID, 0, "Content Store");
+        storeItem.setIcon(R.drawable.ic_baseline_lg_content_store_24);
+        storeItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+
+        MenuItem installItem = menu.add(0, MENU_INSTALL_ID, 1, "Install IPK");
+        installItem.setIcon(R.drawable.ic_baseline_ipk_install_24);
+        installItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+
+        MenuItem settingsItem = menu.add(0, MENU_SETTINGS_ID, 2, "Settings");
+        settingsItem.setIcon(R.drawable.ic_baseline_settings_24);
+        settingsItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         return true;
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == MENU_INSTALL_ID) {
+        int id = item.getItemId();
+        if (id == MENU_STORE_ID) {
+            startActivity(new Intent(this, RepoStoreActivity.class));
+            return true;
+        } else if (id == MENU_INSTALL_ID) {
             openIpkPicker();
+            return true;
+        } else if (id == MENU_SETTINGS_ID) {
+            Toast.makeText(this, "Settings (not implemented yet)", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
             return true;
         }
         return super.onOptionsItemSelected(item);

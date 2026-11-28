@@ -88,14 +88,20 @@ public class IpkInstaller {
     }
 
     public static GameEntry installFromUri(Context context, Uri uri) throws IOException {
-        File staging = new File(context.getCacheDir(), "ipk_staging_" + System.currentTimeMillis());
-        if (staging.exists()) deleteRecursive(staging);
-        staging.mkdirs();
-
         try (InputStream raw = context.getContentResolver().openInputStream(uri)) {
             if (raw == null) {
                 throw new IOException("Cannot open selected IPK file");
             }
+            return installFromStream(context, raw);
+        }
+    }
+
+    public static GameEntry installFromStream(Context context, InputStream raw) throws IOException {
+        File staging = new File(context.getCacheDir(), "ipk_staging_" + System.currentTimeMillis());
+        if (staging.exists()) deleteRecursive(staging);
+        staging.mkdirs();
+
+        try {
             BufferedInputStream bis = new BufferedInputStream(raw, 65536);
             bis.mark(16);
             byte[] magic = new byte[8];
