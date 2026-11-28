@@ -156,10 +156,6 @@ public class LauncherActivity extends Activity {
         }
         return super.onOptionsItemSelected(item);
     }
-            return true;
-        }
-        return super.onOptionsItemSelected(item);
-    }
 
     private void openIpkPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
