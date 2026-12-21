@@ -92,7 +92,7 @@ add_library(webos_loader SHARED ${WEBOS_LOADER_SOURCES})
 
 if(WEBOS_USE_DYNARMIC)
     target_compile_definitions(webos_loader PRIVATE WEBOS_USE_DYNARMIC=1)
-    target_link_libraries(webos_loader dynarmic::dynarmic)
+    target_link_libraries(webos_loader dynarmic)
 endif()
 
 target_include_directories(webos_loader PRIVATE
