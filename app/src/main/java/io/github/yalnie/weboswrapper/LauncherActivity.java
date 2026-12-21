@@ -1,4 +1,4 @@
-package com.ru.lgerp.mainstream;
+package io.github.yalnie.weboswrapper;
 
 import android.Manifest;
 import android.app.Activity;
@@ -257,7 +257,10 @@ public class LauncherActivity extends Activity {
         intent.putExtra(MainActivity.EXTRA_GAME_HEIGHT, game.height);
         boolean enableTouch = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(SettingsActivity.KEY_ENABLE_TOUCH, false);
+        int fpsLimit = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+                .getInt(SettingsActivity.KEY_FPS_LIMIT, 0);
         intent.putExtra(SettingsActivity.KEY_ENABLE_TOUCH, enableTouch);
+        intent.putExtra(SettingsActivity.KEY_FPS_LIMIT, fpsLimit);
         startActivity(intent);
     }
 

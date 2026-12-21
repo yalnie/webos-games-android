@@ -1,4 +1,4 @@
-package com.ru.lgerp.mainstream;
+package io.github.yalnie.weboswrapper;
 
 import android.content.Context;
 import android.net.Uri;

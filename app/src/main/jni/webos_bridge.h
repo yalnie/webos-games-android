@@ -50,6 +50,9 @@ void webos_update_sensors(float gx, float gy, float gz, float ax, float ay, floa
 void webos_update_pointer(int x, int y);
 void webos_set_touch_enabled(int enabled);
 int webos_is_touch_enabled(void);
+void webos_set_fps_limit(int fps);
+int webos_get_fps_limit(void);
+void webos_limit_fps(void);
 
 /* LG HAL */
 const char *lg_hal_m3g_OpenGLES_getHint(const char *hint);

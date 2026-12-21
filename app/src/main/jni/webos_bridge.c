@@ -18,7 +18,7 @@
 #include <GLES2/gl2.h>
 #include <android/log.h>
 
-#define TAG "MainstreamBridge"
+#define TAG "WebOSBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -580,6 +580,8 @@ int LGNC_IAP_GetUserID(char *out) { if (out) out[0] = '\0'; return 0; }
 int LGNC_IAP_CheckPaid(void *a, void *b) { return 0; }
 
 static int s_touch_enabled = 0;
+static int s_fps_limit = 0;
+static Uint32 s_last_frame_ms = 0;
 
 void webos_set_touch_enabled(int enabled) {
     s_touch_enabled = enabled ? 1 : 0;
@@ -589,10 +591,32 @@ int webos_is_touch_enabled(void) {
     return s_touch_enabled;
 }
 
+void webos_set_fps_limit(int fps) {
+    s_fps_limit = (fps == 30 || fps == 60) ? fps : 0;
+}
+
+int webos_get_fps_limit(void) {
+    return s_fps_limit;
+}
+
+void webos_limit_fps(void) {
+    if (s_fps_limit <= 0) return;
+    Uint32 target_ms = 1000u / (Uint32)s_fps_limit;
+    Uint32 now = SDL_GetTicks();
+    if (s_last_frame_ms != 0) {
+        Uint32 elapsed = now - s_last_frame_ms;
+        if (elapsed < target_ms) {
+            SDL_Delay(target_ms - elapsed);
+            now = SDL_GetTicks();
+        }
+    }
+    s_last_frame_ms = now;
+}
+
 void *LGNC_eglGetDisplay(void *native_display) {
     if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) {
         SDL_SetHint("SDL_AUDIODRIVER", "android");
-        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", s_touch_enabled ? "1" : "0");
+        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
         SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     }
     return (void *)1;
@@ -767,6 +791,31 @@ int LGNC_eglSwapBuffers(void *dpy, void *surface) {
                 iev.value = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
                 s_lgnc_mouse_cb(gx, gy, btn, etype, &iev);
             }
+        } else if (s_touch_enabled && (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION || ev.type == SDL_FINGERUP) && mx_vp_w > 0 && mx_vp_h > 0) {
+            int sx = (int)(ev.tfinger.x * (float)win_w);
+            int sy = (int)(ev.tfinger.y * (float)win_h);
+            int gx = (int)(((float)(sx - mx_vp_x)) * (float)s_lgnc_w / (float)mx_vp_w);
+            int gy = (int)(((float)(sy - mx_vp_y)) * (float)s_lgnc_h / (float)mx_vp_h);
+            if (gx < 0) gx = 0;
+            if (gx > s_lgnc_w) gx = s_lgnc_w;
+            if (gy < 0) gy = 0;
+            if (gy > s_lgnc_h) gy = s_lgnc_h;
+            webos_update_pointer(gx, gy);
+            if (s_lgnc_mouse_cb) {
+                struct lgnc_input_event iev;
+                memset(&iev, 0, sizeof(iev));
+                gettimeofday(&iev.time, NULL);
+                if (ev.type == SDL_FINGERMOTION) {
+                    iev.type = 3;
+                    s_lgnc_mouse_cb(gx, gy, 0, 6, &iev);
+                } else {
+                    unsigned int etype = (ev.type == SDL_FINGERDOWN) ? 0u : 1u;
+                    iev.type = 1;
+                    iev.code = 272; /* BTN_LEFT */
+                    iev.value = (ev.type == SDL_FINGERDOWN) ? 1 : 0;
+                    s_lgnc_mouse_cb(gx, gy, 272, etype, &iev);
+                }
+            }
         } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
             if (s_lgnc_key_cb) {
                 int lkey = sdl_key_to_linux(ev.key.keysym.sym);
@@ -811,6 +860,7 @@ int LGNC_eglSwapBuffers(void *dpy, void *surface) {
             glScissor(old_scissor[0], old_scissor[1], old_scissor[2], old_scissor[3]);
             if (!was_scissor) glDisable(GL_SCISSOR_TEST);
         }
+        webos_limit_fps();
         SDL_GL_SwapWindow(s_lgnc_window);
     }
     return 1;

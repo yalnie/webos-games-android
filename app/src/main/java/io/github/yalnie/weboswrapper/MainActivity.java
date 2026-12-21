@@ -1,4 +1,4 @@
-package com.ru.lgerp.mainstream;
+package io.github.yalnie.weboswrapper;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
@@ -29,7 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 public class MainActivity extends SDLActivity implements SensorEventListener {
-    private static final String TAG = "Mainstream";
+    private static final String TAG = "WebOSWrapper";
 
     public static final String EXTRA_GAME_DIR = "game_dir";
     public static final String EXTRA_GAME_MAIN = "game_main";
@@ -38,6 +38,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
 
     public static native void nativeSetGameConfig(String gameDir, String gameMain, int width, int height);
     public static native void nativeSetTouchEnabled(boolean enabled);
+    public static native void nativeSetFpsLimit(int fpsLimit);
     public static native void nativeUpdateSensors(float gx, float gy, float gz, float ax, float ay, float az, float q0, float q1, float q2, float q3);
     public static native void nativeUpdateCameraFrame(byte[] nv21, int width, int height);
 
@@ -60,11 +61,19 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
 
     @Override
     protected String[] getLibraries() {
+        File gnustl = new File(getApplicationInfo().nativeLibraryDir, "libgnustl_shared.so");
+        if (gnustl.exists()) {
+            return new String[] {
+                "gnustl_shared",
+                "SDL2",
+                "SDL2_mixer",
+                "webos_loader"
+            };
+        }
         return new String[] {
-            "gnustl_shared",
             "SDL2",
             "SDL2_mixer",
-            "mainstream_loader"
+            "webos_loader"
         };
     }
 
@@ -76,12 +85,10 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         int gameH = getIntent().getIntExtra(EXTRA_GAME_HEIGHT, 1080);
 
         if (gameDir == null || gameDir.isEmpty()) {
-            // Fallback to internal files directory if launched directly
-            extractAssetsIfNeeded();
             gameDir = getFilesDir().getAbsolutePath();
         }
         if (gameMain == null || gameMain.isEmpty()) {
-            gameMain = "mainstream";
+            gameMain = "app";
         }
 
         currentGameDir = gameDir;
@@ -92,7 +99,9 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         if (!mBrokenLibraries) {
             nativeSetGameConfig(gameDir, gameMain, gameW, gameH);
             boolean enableTouch = getIntent().getBooleanExtra(SettingsActivity.KEY_ENABLE_TOUCH, false);
+            int fpsLimit = getIntent().getIntExtra(SettingsActivity.KEY_FPS_LIMIT, 0);
             nativeSetTouchEnabled(enableTouch);
+            nativeSetFpsLimit(fpsLimit);
         }
 
         // Keep screen on while playing
@@ -506,74 +515,5 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
     public void onBackPressed() {
         SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
         SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
-    }
-
-    private void extractAssetsIfNeeded() {
-        File filesDir = getFilesDir();
-        File marker = new File(filesDir, ".assets_extracted_v2");
-        if (!marker.exists()) {
-            Log.i(TAG, "Extracting assets to " + filesDir.getAbsolutePath() + "...");
-            copyAsset(getAssets(), "", filesDir);
-            try {
-                marker.createNewFile();
-            } catch (IOException e) {
-                Log.e(TAG, "Failed to create marker", e);
-            }
-            Log.i(TAG, "Assets extraction completed.");
-        }
-    }
-
-    private void copyAsset(AssetManager assetManager, String path, File destDir) {
-        if (!path.isEmpty()) {
-            // Try opening as file first
-            try (InputStream in = assetManager.open(path)) {
-                File destFile = new File(destDir, path);
-                if (destFile.isDirectory()) {
-                    deleteRecursive(destFile);
-                }
-                File parent = destFile.getParentFile();
-                if (parent != null) parent.mkdirs();
-                try (OutputStream out = new FileOutputStream(destFile)) {
-                    byte[] buffer = new byte[8192];
-                    int read;
-                    while ((read = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
-                    }
-                    out.flush();
-                }
-                destFile.setExecutable(true, false);
-                return;
-            } catch (IOException notAFile) {
-                // Not a file, proceed to list as directory
-            }
-        }
-
-        // It is a directory, list contents
-        try {
-            String[] files = assetManager.list(path);
-            if (files != null) {
-                for (String file : files) {
-                    if (path.isEmpty() && (file.equals("images") || file.equals("sounds") || file.equals("webkit"))) {
-                        continue;
-                    }
-                    String subPath = path.isEmpty() ? file : path + "/" + file;
-                    copyAsset(assetManager, subPath, destDir);
-                }
-            }
-        } catch (IOException e) {
-            Log.e(TAG, "Failed to list asset directory: " + path, e);
-        }
-    }
-
-    private void deleteRecursive(File fileOrDirectory) {
-        if (fileOrDirectory.isDirectory()) {
-            File[] children = fileOrDirectory.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursive(child);
-                }
-            }
-        }
-        fileOrDirectory.delete();
     }
 }

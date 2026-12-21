@@ -21,17 +21,17 @@
 #include "SDL.h"
 #include "webos_bridge.h"
 
-#define TAG "MainstreamLoader"
+#define TAG "WebOSLoader"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static char g_game_dir[1024] = {0};
-static char g_game_main[256] = "mainstream";
+static char g_game_main[256] = "app";
 static int g_game_w = 1920;
 static int g_game_h = 1080;
 
-JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetGameConfig(
+JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSetGameConfig(
         JNIEnv *env, jclass cls, jstring gameDir, jstring gameMain, jint width, jint height) {
     if (gameDir) {
         const char *s = (*env)->GetStringUTFChars(env, gameDir, NULL);
@@ -54,14 +54,20 @@ JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetGameCo
     LOGI("Configured game: dir=%s main=%s res=%dx%d", g_game_dir, g_game_main, g_game_w, g_game_h);
 }
 
-JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetTouchEnabled(
+JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSetTouchEnabled(
         JNIEnv *env, jclass cls, jboolean enabled) {
     webos_set_touch_enabled(enabled ? 1 : 0);
-    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", enabled ? "1" : "0");
-    LOGI("Touch-to-mouse synthesis: %s", enabled ? "enabled" : "disabled");
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+    LOGI("Touch input translation: %s", enabled ? "enabled" : "disabled");
 }
 
-JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeUpdateSensors(
+JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSetFpsLimit(
+        JNIEnv *env, jclass cls, jint fpsLimit) {
+    webos_set_fps_limit((int)fpsLimit);
+    LOGI("FPS limit: %d (0 = match screen)", (int)fpsLimit);
+}
+
+JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeUpdateSensors(
         JNIEnv *env, jclass cls,
         jfloat gx, jfloat gy, jfloat gz,
         jfloat ax, jfloat ay, jfloat az,
@@ -69,7 +75,7 @@ JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeUpdateSen
     webos_update_sensors(gx, gy, gz, ax, ay, az, q0, q1, q2, q3);
 }
 
-JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeUpdateCameraFrame(
+JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeUpdateCameraFrame(
         JNIEnv *env, jclass cls, jbyteArray nv21, jint width, jint height) {
     if (!nv21) return;
     jbyte *bytes = (*env)->GetByteArrayElements(env, nv21, NULL);
@@ -759,6 +765,7 @@ static void override_SDL_RenderPresent(SDL_Renderer *renderer) {
 
         glDisable(GL_SCISSOR_TEST);
     }
+    webos_limit_fps();
     SDL_RenderPresent(renderer);
 }
 
@@ -783,6 +790,41 @@ static int override_SDL_PollEvent(SDL_Event *event) {
     if (!res || !event) return res;
 
     ensure_viewport_metrics();
+
+    /* 0. Translate SDL touch events to mouse events when Enable touch is turned on */
+    if (webos_is_touch_enabled() && s_vp_w > 0 && s_vp_h > 0 && s_screen_w > 0 && s_screen_h > 0) {
+        if (event->type == SDL_FINGERDOWN || event->type == SDL_FINGERMOTION || event->type == SDL_FINGERUP) {
+            float sx = event->tfinger.x * (float)s_screen_w;
+            float sy = event->tfinger.y * (float)s_screen_h;
+            float mapped_x = (sx - (float)s_vp_x) * (float)g_game_w / (float)s_vp_w;
+            float mapped_y = (sy - (float)s_vp_y) * (float)g_game_h / (float)s_vp_h;
+            if (mapped_x < 0.0f) mapped_x = 0.0f;
+            if (mapped_x > (float)g_game_w) mapped_x = (float)g_game_w;
+            if (mapped_y < 0.0f) mapped_y = 0.0f;
+            if (mapped_y > (float)g_game_h) mapped_y = (float)g_game_h;
+            int gx = (int)mapped_x;
+            int gy = (int)mapped_y;
+            webos_update_pointer(gx, gy);
+            if (event->type == SDL_FINGERMOTION) {
+                memset(event, 0, sizeof(*event));
+                event->type = SDL_MOUSEMOTION;
+                event->motion.state = SDL_BUTTON_LMASK;
+                event->motion.x = gx;
+                event->motion.y = gy;
+            } else {
+                Uint32 t = (event->type == SDL_FINGERDOWN) ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+                Uint8 st = (event->type == SDL_FINGERDOWN) ? SDL_PRESSED : SDL_RELEASED;
+                memset(event, 0, sizeof(*event));
+                event->type = t;
+                event->button.button = SDL_BUTTON_LEFT;
+                event->button.state = st;
+                event->button.clicks = 1;
+                event->button.x = gx;
+                event->button.y = gy;
+            }
+            return res;
+        }
+    }
 
     /* 1. Scale touch/mouse coordinates from centered 16:9 space to game resolution */
     if (s_vp_w > 0 && s_vp_h > 0) {
@@ -1266,6 +1308,10 @@ static void *resolve_symbol(const char *name) {
 int SDL_main(int argc, char *argv[]) {
     LOGI("Universal webOS ELF loader starting up...");
 
+#if !defined(__arm__)
+    LOGE("Emulation build: ARM32 CPU emulator is not bundled yet; cannot execute ARM32 webOS ELF on this ABI.");
+    return 1;
+#else
     /* 1. Set working directory to game directory (or internal files fallback) */
     const char *work_dir = g_game_dir[0] ? g_game_dir : SDL_AndroidGetInternalStoragePath();
     if (work_dir && *work_dir) {
@@ -1278,8 +1324,8 @@ int SDL_main(int argc, char *argv[]) {
 
     /* Force Android AudioTrack driver (avoids AAudio MMAP/low-latency crackling) */
     SDL_SetHint("SDL_AUDIODRIVER", "android");
-    /* Enable or disable touch-to-mouse synthesis based on Settings */
-    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", webos_is_touch_enabled() ? "1" : "0");
+    /* Touch events are translated explicitly in override_SDL_PollEvent / LGNC_eglSwapBuffers */
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
 
     /* 2. Open binary */
     const char *bin_name = g_game_main[0] ? g_game_main : "mainstream";
@@ -1548,4 +1594,5 @@ int SDL_main(int argc, char *argv[]) {
 
     LOGE("No entry point found in %s", bin_name);
     return 1;
+#endif
 }

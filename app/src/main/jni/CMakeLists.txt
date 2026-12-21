@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(mainstream_loader C CXX)
+project(webos_loader C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -56,13 +56,13 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(libpng)
 
 # Loader library
-add_library(mainstream_loader SHARED
+add_library(webos_loader SHARED
     loader.c
     webos_bridge.c
     cJSON.c
 )
 
-target_include_directories(mainstream_loader PRIVATE
+target_include_directories(webos_loader PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${SDL2_SOURCE_DIR}/include
     ${SDL2_mixer_SOURCE_DIR}/include
@@ -70,7 +70,7 @@ target_include_directories(mainstream_loader PRIVATE
     ${libpng_BINARY_DIR}
 )
 
-target_link_libraries(mainstream_loader
+target_link_libraries(webos_loader
     SDL2
     SDL2_mixer
     png_shared
