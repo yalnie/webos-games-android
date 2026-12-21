@@ -488,8 +488,70 @@ int LGNC_SYSTEM_GetCursorPosition(short *x, short *y) {
     if (y) *y = (short)s_ptr_y;
     return 0;
 }
-int LGNC_SYSTEM_SetCursorShape(int shape, int x, int y) { return 0; }
-int LGNC_SYSTEM_SetCustomCursor(void *data, int w, int h, int hx, int hy) { return 0; }
+#define MAX_LGNC_CURSORS 16
+struct lgnc_custom_cursor_entry {
+    char file[256];
+    int type;
+    int size;
+    int state;
+    int reserved;
+    uint16_t hot_x;
+    uint16_t hot_y;
+}; /* 276 bytes matching liblgncopenapi.so */
+
+static struct lgnc_custom_cursor_entry s_lgnc_cursors[MAX_LGNC_CURSORS];
+static int s_lgnc_cursor_count = 0;
+
+int LGNC_SYSTEM_SetCustomCursor(const void *cursor_list, int count) {
+    if (!cursor_list || count <= 0) {
+        s_lgnc_cursor_count = 0;
+        return 0;
+    }
+    if (count > MAX_LGNC_CURSORS) count = MAX_LGNC_CURSORS;
+    const unsigned char *base = (const unsigned char *)cursor_list;
+    for (int i = 0; i < count; i++) {
+        memcpy(&s_lgnc_cursors[i], base + i * 276, 276);
+        s_lgnc_cursors[i].file[255] = '\0';
+        LOGI("LGNC_SYSTEM_SetCustomCursor[%d]: file=%s type=%d size=%d state=%d hot=(%u,%u)",
+             i, s_lgnc_cursors[i].file, s_lgnc_cursors[i].type,
+             s_lgnc_cursors[i].size, s_lgnc_cursors[i].state,
+             s_lgnc_cursors[i].hot_x, s_lgnc_cursors[i].hot_y);
+    }
+    s_lgnc_cursor_count = count;
+    return 0;
+}
+
+int LGNC_SYSTEM_SetCursorShape(int type, int size, int state) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jclass cls = find_main_activity_class(env);
+    if (!env || !cls) return 0;
+
+    if (type != 0) {
+        for (int i = 0; i < s_lgnc_cursor_count; i++) {
+            if (s_lgnc_cursors[i].type == type &&
+                s_lgnc_cursors[i].size == size &&
+                s_lgnc_cursors[i].state == state) {
+                jmethodID mid = (*env)->GetStaticMethodID(env, cls, "setCustomCursorFile", "(Ljava/lang/String;II)V");
+                if (mid) {
+                    jstring jpath = (*env)->NewStringUTF(env, s_lgnc_cursors[i].file);
+                    (*env)->CallStaticVoidMethod(env, cls, mid, jpath,
+                                                 (jint)s_lgnc_cursors[i].hot_x,
+                                                 (jint)s_lgnc_cursors[i].hot_y);
+                    (*env)->DeleteLocalRef(env, jpath);
+                }
+                (*env)->DeleteLocalRef(env, cls);
+                return 0;
+            }
+        }
+    }
+
+    jmethodID reset_mid = (*env)->GetStaticMethodID(env, cls, "resetCustomCursor", "()V");
+    if (reset_mid) {
+        (*env)->CallStaticVoidMethod(env, cls, reset_mid);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    return 0;
+}
 int LGNC_SYSTEM_GetVolume(int *vol) { if (vol) *vol = 50; return 0; }
 int LGNC_SYSTEM_SetVolume(int vol) { return 0; }
 int LGNC_SYSTEM_GetMute(int *mute) { if (mute) *mute = 0; return 0; }

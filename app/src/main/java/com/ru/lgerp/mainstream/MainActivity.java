@@ -49,6 +49,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
     private static MediaPlayer ndlMediaPlayer;
     private static boolean ndlPausedByLifecycle = false;
     private static String currentGameDir = "";
+    private static MainActivity sInstance = null;
 
     private SensorManager sensorManager;
     private final float[] gyroVals = new float[3];
@@ -82,6 +83,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         }
 
         currentGameDir = gameDir;
+        sInstance = this;
         sCameraPermitted = (android.os.Build.VERSION.SDK_INT < 23)
                 || (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED);
         super.onCreate(savedInstanceState);
@@ -256,6 +258,68 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
                 ndlMediaPlayer = null;
             }
         } catch (Exception ignored) {}
+    }
+
+    public static void setCustomCursorFile(final String rawPath, final int hotX, final int hotY) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return;
+        final MainActivity act = sInstance;
+        if (act == null || rawPath == null || rawPath.isEmpty()) return;
+
+        File f = new File(rawPath);
+        if (!f.exists() && !currentGameDir.isEmpty()) {
+            String rel = rawPath;
+            int idx = rel.indexOf("data/");
+            if (idx >= 0) rel = rel.substring(idx);
+            else {
+                int slash = rel.lastIndexOf('/');
+                if (slash >= 0) rel = rel.substring(slash + 1);
+            }
+            f = new File(currentGameDir, rel);
+            if (!f.exists()) {
+                File fData = new File(currentGameDir, "data/" + rel);
+                if (fData.exists()) f = fData;
+            }
+        }
+        if (!f.exists()) {
+            Log.w(TAG, "setCustomCursorFile: not found: " + rawPath + " (tried " + f.getAbsolutePath() + ")");
+            return;
+        }
+        final android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+        if (bmp == null) {
+            Log.w(TAG, "setCustomCursorFile: failed to decode " + f.getAbsolutePath());
+            return;
+        }
+        final float hx = Math.max(0, Math.min(hotX, bmp.getWidth() - 1));
+        final float hy = Math.max(0, Math.min(hotY, bmp.getHeight() - 1));
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.view.PointerIcon icon = android.view.PointerIcon.create(bmp, hx, hy);
+                    if (mLayout != null) mLayout.setPointerIcon(icon);
+                    if (mSurface != null) mSurface.setPointerIcon(icon);
+                    Log.i(TAG, "Applied custom cursor: " + rawPath + " (" + bmp.getWidth() + "x" + bmp.getHeight() + ", hot=" + hx + "," + hy + ")");
+                } catch (Exception e) {
+                    Log.w(TAG, "setCustomCursorFile UI error", e);
+                }
+            }
+        });
+    }
+
+    public static void resetCustomCursor() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return;
+        final MainActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.view.PointerIcon icon = android.view.PointerIcon.getSystemIcon(act, android.view.PointerIcon.TYPE_ARROW);
+                    if (mLayout != null) mLayout.setPointerIcon(icon);
+                    if (mSurface != null) mSurface.setPointerIcon(icon);
+                } catch (Exception ignored) {}
+            }
+        });
     }
 
     public static boolean isV4L2CameraAvailable() {
