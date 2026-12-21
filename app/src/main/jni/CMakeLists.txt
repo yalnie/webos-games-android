@@ -74,7 +74,10 @@ if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
     set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT OFF CACHE BOOL "" FORCE)
     set(DYNARMIC_USE_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
     if(NOT Boost_INCLUDE_DIR AND EXISTS "/usr/include/boost/version.hpp")
-        set(Boost_INCLUDE_DIR "/usr/include" CACHE PATH "" FORCE)
+        set(WEBOS_BOOST_ONLY_INC "${CMAKE_BINARY_DIR}/boost_only_inc")
+        file(MAKE_DIRECTORY "${WEBOS_BOOST_ONLY_INC}")
+        file(CREATE_LINK "/usr/include/boost" "${WEBOS_BOOST_ONLY_INC}/boost" SYMBOLIC)
+        set(Boost_INCLUDE_DIR "${WEBOS_BOOST_ONLY_INC}" CACHE PATH "" FORCE)
     endif()
 
     FetchContent_Declare(
@@ -84,6 +87,9 @@ if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(dynarmic)
+    if(Boost_INCLUDE_DIR)
+        target_include_directories(dynarmic SYSTEM PUBLIC "${Boost_INCLUDE_DIR}")
+    endif()
     list(APPEND WEBOS_LOADER_SOURCES emu_dynarmic.cpp)
 endif()
 
