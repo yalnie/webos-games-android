@@ -55,12 +55,41 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(libpng)
 
-# Loader library
-add_library(webos_loader SHARED
+# Optional dynarmic A32 JIT backend for 64-bit emulation builds (arm64-v8a / x86_64)
+set(WEBOS_LOADER_SOURCES
     loader.c
     webos_bridge.c
     cJSON.c
 )
+
+set(WEBOS_USE_DYNARMIC OFF)
+if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+    set(WEBOS_USE_DYNARMIC ON)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
+    set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
+    set(DYNARMIC_IGNORE_ASSERTS ON CACHE BOOL "" FORCE)
+    set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
+    set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        dynarmic
+        GIT_REPOSITORY https://github.com/merryhime/dynarmic.git
+        GIT_TAG 6.7.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(dynarmic)
+    list(APPEND WEBOS_LOADER_SOURCES emu_dynarmic.cpp)
+endif()
+
+# Loader library
+add_library(webos_loader SHARED ${WEBOS_LOADER_SOURCES})
+
+if(WEBOS_USE_DYNARMIC)
+    target_compile_definitions(webos_loader PRIVATE WEBOS_USE_DYNARMIC=1)
+    target_link_libraries(webos_loader dynarmic::dynarmic)
+endif()
 
 target_include_directories(webos_loader PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

@@ -221,13 +221,20 @@ int NDL_ServiceCallWithCallback(const char *service, const char *params, NDL_Cal
     struct NDL_Response resp;
     resp.json_str = "{\"returnValue\": true}";
 
-    if (service && strstr(service, "com.webos.mediadb")) {
-        if (strstr(service, "find")) {
+    if (service && (strstr(service, "com.webos.mediadb") || strstr(service, "com.palm.db"))) {
+        if (strstr(service, "putKind") || strstr(service, "delKind")) {
+            resp.json_str = "{\"returnValue\": true}";
+        } else if (strstr(service, "find")) {
             const char *key = NULL;
+            const char *from_kind = NULL;
             cJSON *query_root = params ? cJSON_Parse(params) : NULL;
             if (query_root) {
                 cJSON *query = cJSON_GetObjectItem(query_root, "query");
                 if (query) {
+                    cJSON *from_item = cJSON_GetObjectItem(query, "from");
+                    if (from_item && from_item->valuestring) {
+                        from_kind = from_item->valuestring;
+                    }
                     cJSON *where = cJSON_GetObjectItem(query, "where");
                     if (where && cJSON_GetArraySize(where) > 0) {
                         cJSON *w0 = cJSON_GetArrayItem(where, 0);
@@ -239,15 +246,28 @@ int NDL_ServiceCallWithCallback(const char *service, const char *params, NDL_Cal
                 }
             }
 
-            char *stored_val = key ? save_store_get(key) : NULL;
-            if (stored_val) {
-                snprintf(s_response_json, sizeof(s_response_json),
-                         "{\"returnValue\": true, \"results\": [{\"path\": \"%s\", \"content\": \"%s\"}]}",
-                         key, stored_val);
-                free(stored_val);
+            if (strstr(service, "com.palm.db") && from_kind) {
+                char *stored_val = save_store_get(from_kind);
+                if (stored_val) {
+                    snprintf(s_response_json, sizeof(s_response_json),
+                             "{\"returnValue\": true, \"results\": [{\"_kind\": \"%s\", \"value\": %s}]}",
+                             from_kind, stored_val);
+                    free(stored_val);
+                } else {
+                    snprintf(s_response_json, sizeof(s_response_json),
+                             "{\"returnValue\": true, \"results\": []}");
+                }
             } else {
-                snprintf(s_response_json, sizeof(s_response_json),
-                         "{\"returnValue\": true, \"results\": []}");
+                char *stored_val = key ? save_store_get(key) : NULL;
+                if (stored_val) {
+                    snprintf(s_response_json, sizeof(s_response_json),
+                             "{\"returnValue\": true, \"results\": [{\"path\": \"%s\", \"content\": \"%s\"}]}",
+                             key, stored_val);
+                    free(stored_val);
+                } else {
+                    snprintf(s_response_json, sizeof(s_response_json),
+                             "{\"returnValue\": true, \"results\": []}");
+                }
             }
             if (query_root) cJSON_Delete(query_root);
             resp.json_str = s_response_json;
@@ -259,9 +279,18 @@ int NDL_ServiceCallWithCallback(const char *service, const char *params, NDL_Cal
                     cJSON *obj0 = cJSON_GetArrayItem(objects, 0);
                     cJSON *path_item = cJSON_GetObjectItem(obj0, "path");
                     cJSON *content_item = cJSON_GetObjectItem(obj0, "content");
+                    cJSON *kind_item = cJSON_GetObjectItem(obj0, "_kind");
+                    cJSON *value_item = cJSON_GetObjectItem(obj0, "value");
                     if (path_item && path_item->valuestring && content_item && content_item->valuestring) {
                         save_store_set(path_item->valuestring, content_item->valuestring);
                         LOGI("Saved key [%s] -> %zu bytes", path_item->valuestring, strlen(content_item->valuestring));
+                    } else if (kind_item && kind_item->valuestring && value_item) {
+                        char *val_json = cJSON_PrintUnformatted(value_item);
+                        if (val_json) {
+                            save_store_set(kind_item->valuestring, val_json);
+                            LOGI("Saved palm.db kind [%s] -> %zu bytes", kind_item->valuestring, strlen(val_json));
+                            free(val_json);
+                        }
                     }
                 }
                 cJSON_Delete(root);
@@ -290,8 +319,6 @@ int NDL_ServiceCallWithCallback(const char *service, const char *params, NDL_Cal
                 }
                 cJSON_Delete(root);
             }
-            resp.json_str = "{\"returnValue\": true}";
-        } else if (strstr(service, "putKind")) {
             resp.json_str = "{\"returnValue\": true}";
         }
     } else if (service && strstr(service, "com.webos.service.mrcu")) {

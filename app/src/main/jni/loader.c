@@ -1274,8 +1274,16 @@ int SDL_main(int argc, char *argv[]) {
     LOGI("Universal webOS ELF loader starting up...");
 
 #if !defined(__arm__)
-    LOGE("Emulation build: ARM32 CPU emulator is not bundled yet; cannot execute ARM32 webOS ELF on this ABI.");
+#if defined(WEBOS_USE_DYNARMIC)
+    const char *work_dir = g_game_dir[0] ? g_game_dir : SDL_AndroidGetInternalStoragePath();
+    if (work_dir && *work_dir) chdir(work_dir);
+    extern int emu_run_arm32_elf(const char *elf_path);
+    const char *bin_name = g_game_main[0] ? g_game_main : "app";
+    return emu_run_arm32_elf(bin_name);
+#else
+    LOGE("Emulation build: ARM32 CPU emulator is not enabled for this ABI.");
     return 1;
+#endif
 #else
     /* 1. Set working directory to game directory (or internal files fallback) */
     const char *work_dir = g_game_dir[0] ? g_game_dir : SDL_AndroidGetInternalStoragePath();
