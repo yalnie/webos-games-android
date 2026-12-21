@@ -139,8 +139,6 @@ public:
 
     uint64_t GetTicksRemaining() override { return halted_ ? 0 : ticks_left_; }
 
-    uint64_t GetCNTPCT() override { return total_ticks_; }
-
     bool halted() const { return halted_; }
     void ResetSlice(uint64_t budget) { ticks_left_ = budget; }
 
