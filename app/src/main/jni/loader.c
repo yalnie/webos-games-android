@@ -998,9 +998,11 @@ static int override_libc_start_main(
     if (init) init();
     if (main_fn) {
         extern char **environ;
-        return main_fn(argc, ubp_av, environ);
+        int rc = main_fn(argc, ubp_av, environ);
+        LOGI("main_fn returned %d, exiting cleanly", rc);
+        exit(rc);
     }
-    return 0;
+    exit(0);
 }
 
 static const struct SymbolOverride g_overrides[] = {

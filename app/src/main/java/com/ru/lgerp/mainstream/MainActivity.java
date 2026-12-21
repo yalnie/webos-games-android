@@ -275,8 +275,8 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         final MainActivity act = sInstance;
         if (act == null || rawPath == null || rawPath.isEmpty()) return;
 
-        File f = new File(rawPath);
-        if (!f.exists() && !currentGameDir.isEmpty()) {
+        File f = null;
+        if (!currentGameDir.isEmpty() && !rawPath.startsWith(currentGameDir)) {
             String rel = rawPath;
             int idx = rel.indexOf("data/");
             if (idx >= 0) rel = rel.substring(idx);
@@ -290,8 +290,12 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
                 if (fData.exists()) f = fData;
             }
         }
-        if (!f.exists()) {
-            Log.w(TAG, "setCustomCursorFile: not found: " + rawPath + " (tried " + f.getAbsolutePath() + ")");
+        if (f == null || !f.exists()) {
+            File direct = new File(rawPath);
+            if (direct.exists()) f = direct;
+        }
+        if (f == null || !f.exists()) {
+            Log.w(TAG, "setCustomCursorFile: not found: " + rawPath + " (gameDir=" + currentGameDir + ", tried=" + (f != null ? f.getAbsolutePath() : "null") + ")");
             return;
         }
         final android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
