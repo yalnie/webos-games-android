@@ -151,7 +151,7 @@ public class LauncherActivity extends Activity {
             openIpkPicker();
             return true;
         } else if (id == MENU_SETTINGS_ID) {
-            Toast.makeText(this, "Settings (not implemented yet)", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, SettingsActivity.class));
             return true;
         }
         return super.onOptionsItemSelected(item);

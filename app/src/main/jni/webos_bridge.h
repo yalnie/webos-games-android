@@ -48,6 +48,8 @@ const char *NDL_MediaGetError(void);
 /* Magic Remote / Sensor bridge */
 void webos_update_sensors(float gx, float gy, float gz, float ax, float ay, float az, float q0, float q1, float q2, float q3);
 void webos_update_pointer(int x, int y);
+void webos_set_touch_enabled(int enabled);
+int webos_is_touch_enabled(void);
 
 /* LG HAL */
 const char *lg_hal_m3g_OpenGLES_getHint(const char *hint);

@@ -37,6 +37,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
     public static final String EXTRA_GAME_HEIGHT = "game_height";
 
     public static native void nativeSetGameConfig(String gameDir, String gameMain, int width, int height);
+    public static native void nativeSetTouchEnabled(boolean enabled);
     public static native void nativeUpdateSensors(float gx, float gy, float gz, float ax, float ay, float az, float q0, float q1, float q2, float q3);
     public static native void nativeUpdateCameraFrame(byte[] nv21, int width, int height);
 
@@ -50,6 +51,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
     private static boolean ndlPausedByLifecycle = false;
     private static String currentGameDir = "";
     private static MainActivity sInstance = null;
+    private static android.view.PointerIcon sActiveCursor = null;
 
     private SensorManager sensorManager;
     private final float[] gyroVals = new float[3];
@@ -89,6 +91,9 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         super.onCreate(savedInstanceState);
         if (!mBrokenLibraries) {
             nativeSetGameConfig(gameDir, gameMain, gameW, gameH);
+            boolean enableTouch = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+                    .getBoolean(SettingsActivity.KEY_ENABLE_TOUCH, false);
+            nativeSetTouchEnabled(enableTouch);
         }
 
         // Keep screen on while playing
@@ -127,6 +132,11 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && sActiveCursor != null) {
+                getWindow().getDecorView().setPointerIcon(sActiveCursor);
+                if (mLayout != null) mLayout.setPointerIcon(sActiveCursor);
+                if (mSurface != null) mSurface.setPointerIcon(sActiveCursor);
+            }
         }
     }
 
@@ -296,6 +306,8 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
             public void run() {
                 try {
                     android.view.PointerIcon icon = android.view.PointerIcon.create(bmp, hx, hy);
+                    sActiveCursor = icon;
+                    act.getWindow().getDecorView().setPointerIcon(icon);
                     if (mLayout != null) mLayout.setPointerIcon(icon);
                     if (mSurface != null) mSurface.setPointerIcon(icon);
                     Log.i(TAG, "Applied custom cursor: " + rawPath + " (" + bmp.getWidth() + "x" + bmp.getHeight() + ", hot=" + hx + "," + hy + ")");
@@ -315,6 +327,8 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
             public void run() {
                 try {
                     android.view.PointerIcon icon = android.view.PointerIcon.getSystemIcon(act, android.view.PointerIcon.TYPE_ARROW);
+                    sActiveCursor = icon;
+                    act.getWindow().getDecorView().setPointerIcon(icon);
                     if (mLayout != null) mLayout.setPointerIcon(icon);
                     if (mSurface != null) mSurface.setPointerIcon(icon);
                 } catch (Exception ignored) {}

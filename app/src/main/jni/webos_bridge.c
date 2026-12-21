@@ -533,6 +533,7 @@ int LGNC_SYSTEM_SetCursorShape(int type, int size, int state) {
                 s_lgnc_cursors[i].state == state) {
                 jmethodID mid = (*env)->GetStaticMethodID(env, cls, "setCustomCursorFile", "(Ljava/lang/String;II)V");
                 if (mid) {
+                    LOGI("LGNC_SYSTEM_SetCursorShape(%d, %d, %d) -> %s", type, size, state, s_lgnc_cursors[i].file);
                     jstring jpath = (*env)->NewStringUTF(env, s_lgnc_cursors[i].file);
                     (*env)->CallStaticVoidMethod(env, cls, mid, jpath,
                                                  (jint)s_lgnc_cursors[i].hot_x,
@@ -578,10 +579,20 @@ int LGNC_IAP_GetDeviceID(char *out) { if (out) out[0] = '\0'; return 0; }
 int LGNC_IAP_GetUserID(char *out) { if (out) out[0] = '\0'; return 0; }
 int LGNC_IAP_CheckPaid(void *a, void *b) { return 0; }
 
+static int s_touch_enabled = 0;
+
+void webos_set_touch_enabled(int enabled) {
+    s_touch_enabled = enabled ? 1 : 0;
+}
+
+int webos_is_touch_enabled(void) {
+    return s_touch_enabled;
+}
+
 void *LGNC_eglGetDisplay(void *native_display) {
     if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) {
         SDL_SetHint("SDL_AUDIODRIVER", "android");
-        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", s_touch_enabled ? "1" : "0");
         SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     }
     return (void *)1;
@@ -684,7 +695,7 @@ static int sdl_key_to_linux(SDL_Keycode sym) {
         case SDLK_RIGHT: case SDLK_d: return 106;   /* KEY_RIGHT */
         case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return 28; /* KEY_ENTER */
         case SDLK_SPACE: return 57;                /* KEY_SPACE */
-        case SDLK_ESCAPE: case SDLK_AC_BACK: case SDLK_BACKSPACE: return 1; /* KEY_ESC */
+        case SDLK_ESCAPE: case SDLK_AC_BACK: case SDLK_BACKSPACE: return 412; /* LGNC_KEY_BACK */
         default: return (int)sym;
     }
 }

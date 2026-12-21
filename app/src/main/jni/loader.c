@@ -54,6 +54,12 @@ JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetGameCo
     LOGI("Configured game: dir=%s main=%s res=%dx%d", g_game_dir, g_game_main, g_game_w, g_game_h);
 }
 
+JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetTouchEnabled(
+        JNIEnv *env, jclass cls, jboolean enabled) {
+    webos_set_touch_enabled(enabled ? 1 : 0);
+    LOGI("Touch-to-mouse synthesis: %s", enabled ? "enabled" : "disabled");
+}
+
 JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeUpdateSensors(
         JNIEnv *env, jclass cls,
         jfloat gx, jfloat gy, jfloat gz,
@@ -1269,8 +1275,8 @@ int SDL_main(int argc, char *argv[]) {
 
     /* Force Android AudioTrack driver (avoids AAudio MMAP/low-latency crackling) */
     SDL_SetHint("SDL_AUDIODRIVER", "android");
-    /* Disable touch-to-mouse synthesis (keep real mouse input enabled) */
-    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+    /* Enable or disable touch-to-mouse synthesis based on Settings */
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", webos_is_touch_enabled() ? "1" : "0");
 
     /* 2. Open binary */
     const char *bin_name = g_game_main[0] ? g_game_main : "mainstream";
