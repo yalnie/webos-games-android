@@ -75,8 +75,8 @@ if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
 
     FetchContent_Declare(
         dynarmic
-        GIT_REPOSITORY https://github.com/merryhime/dynarmic.git
-        GIT_TAG 6.7.0
+        GIT_REPOSITORY https://github.com/azahar-emu/dynarmic.git
+        GIT_TAG master
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(dynarmic)
