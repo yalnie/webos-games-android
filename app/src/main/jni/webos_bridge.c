@@ -616,7 +616,7 @@ void webos_limit_fps(void) {
 void *LGNC_eglGetDisplay(void *native_display) {
     if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) {
         SDL_SetHint("SDL_AUDIODRIVER", "android");
-        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+        SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", s_touch_enabled ? "1" : "0");
         SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     }
     return (void *)1;
@@ -790,31 +790,6 @@ int LGNC_eglSwapBuffers(void *dpy, void *surface) {
                 iev.code = (uint16_t)btn;
                 iev.value = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
                 s_lgnc_mouse_cb(gx, gy, btn, etype, &iev);
-            }
-        } else if (s_touch_enabled && (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION || ev.type == SDL_FINGERUP) && mx_vp_w > 0 && mx_vp_h > 0) {
-            int sx = (int)(ev.tfinger.x * (float)win_w);
-            int sy = (int)(ev.tfinger.y * (float)win_h);
-            int gx = (int)(((float)(sx - mx_vp_x)) * (float)s_lgnc_w / (float)mx_vp_w);
-            int gy = (int)(((float)(sy - mx_vp_y)) * (float)s_lgnc_h / (float)mx_vp_h);
-            if (gx < 0) gx = 0;
-            if (gx > s_lgnc_w) gx = s_lgnc_w;
-            if (gy < 0) gy = 0;
-            if (gy > s_lgnc_h) gy = s_lgnc_h;
-            webos_update_pointer(gx, gy);
-            if (s_lgnc_mouse_cb) {
-                struct lgnc_input_event iev;
-                memset(&iev, 0, sizeof(iev));
-                gettimeofday(&iev.time, NULL);
-                if (ev.type == SDL_FINGERMOTION) {
-                    iev.type = 3;
-                    s_lgnc_mouse_cb(gx, gy, 0, 6, &iev);
-                } else {
-                    unsigned int etype = (ev.type == SDL_FINGERDOWN) ? 0u : 1u;
-                    iev.type = 1;
-                    iev.code = 272; /* BTN_LEFT */
-                    iev.value = (ev.type == SDL_FINGERDOWN) ? 1 : 0;
-                    s_lgnc_mouse_cb(gx, gy, 272, etype, &iev);
-                }
             }
         } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
             if (s_lgnc_key_cb) {

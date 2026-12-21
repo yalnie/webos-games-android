@@ -57,8 +57,8 @@ JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSet
 JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSetTouchEnabled(
         JNIEnv *env, jclass cls, jboolean enabled) {
     webos_set_touch_enabled(enabled ? 1 : 0);
-    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
-    LOGI("Touch input translation: %s", enabled ? "enabled" : "disabled");
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", enabled ? "1" : "0");
+    LOGI("Touch-to-mouse synthesis: %s", enabled ? "enabled" : "disabled");
 }
 
 JNIEXPORT void JNICALL Java_io_github_yalnie_weboswrapper_MainActivity_nativeSetFpsLimit(
@@ -791,41 +791,6 @@ static int override_SDL_PollEvent(SDL_Event *event) {
 
     ensure_viewport_metrics();
 
-    /* 0. Translate SDL touch events to mouse events when Enable touch is turned on */
-    if (webos_is_touch_enabled() && s_vp_w > 0 && s_vp_h > 0 && s_screen_w > 0 && s_screen_h > 0) {
-        if (event->type == SDL_FINGERDOWN || event->type == SDL_FINGERMOTION || event->type == SDL_FINGERUP) {
-            float sx = event->tfinger.x * (float)s_screen_w;
-            float sy = event->tfinger.y * (float)s_screen_h;
-            float mapped_x = (sx - (float)s_vp_x) * (float)g_game_w / (float)s_vp_w;
-            float mapped_y = (sy - (float)s_vp_y) * (float)g_game_h / (float)s_vp_h;
-            if (mapped_x < 0.0f) mapped_x = 0.0f;
-            if (mapped_x > (float)g_game_w) mapped_x = (float)g_game_w;
-            if (mapped_y < 0.0f) mapped_y = 0.0f;
-            if (mapped_y > (float)g_game_h) mapped_y = (float)g_game_h;
-            int gx = (int)mapped_x;
-            int gy = (int)mapped_y;
-            webos_update_pointer(gx, gy);
-            if (event->type == SDL_FINGERMOTION) {
-                memset(event, 0, sizeof(*event));
-                event->type = SDL_MOUSEMOTION;
-                event->motion.state = SDL_BUTTON_LMASK;
-                event->motion.x = gx;
-                event->motion.y = gy;
-            } else {
-                Uint32 t = (event->type == SDL_FINGERDOWN) ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
-                Uint8 st = (event->type == SDL_FINGERDOWN) ? SDL_PRESSED : SDL_RELEASED;
-                memset(event, 0, sizeof(*event));
-                event->type = t;
-                event->button.button = SDL_BUTTON_LEFT;
-                event->button.state = st;
-                event->button.clicks = 1;
-                event->button.x = gx;
-                event->button.y = gy;
-            }
-            return res;
-        }
-    }
-
     /* 1. Scale touch/mouse coordinates from centered 16:9 space to game resolution */
     if (s_vp_w > 0 && s_vp_h > 0) {
         if (event->type == SDL_MOUSEMOTION) {
@@ -1324,8 +1289,8 @@ int SDL_main(int argc, char *argv[]) {
 
     /* Force Android AudioTrack driver (avoids AAudio MMAP/low-latency crackling) */
     SDL_SetHint("SDL_AUDIODRIVER", "android");
-    /* Touch events are translated explicitly in override_SDL_PollEvent / LGNC_eglSwapBuffers */
-    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+    /* Enable or disable SDL touch-to-mouse synthesis based on Settings */
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", webos_is_touch_enabled() ? "1" : "0");
 
     /* 2. Open binary */
     const char *bin_name = g_game_main[0] ? g_game_main : "mainstream";
