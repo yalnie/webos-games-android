@@ -255,6 +255,9 @@ public class LauncherActivity extends Activity {
         intent.putExtra(MainActivity.EXTRA_GAME_MAIN, game.main);
         intent.putExtra(MainActivity.EXTRA_GAME_WIDTH, game.width);
         intent.putExtra(MainActivity.EXTRA_GAME_HEIGHT, game.height);
+        boolean enableTouch = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(SettingsActivity.KEY_ENABLE_TOUCH, false);
+        intent.putExtra(SettingsActivity.KEY_ENABLE_TOUCH, enableTouch);
         startActivity(intent);
     }
 

@@ -57,6 +57,7 @@ JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetGameCo
 JNIEXPORT void JNICALL Java_com_ru_lgerp_mainstream_MainActivity_nativeSetTouchEnabled(
         JNIEnv *env, jclass cls, jboolean enabled) {
     webos_set_touch_enabled(enabled ? 1 : 0);
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", enabled ? "1" : "0");
     LOGI("Touch-to-mouse synthesis: %s", enabled ? "enabled" : "disabled");
 }
 

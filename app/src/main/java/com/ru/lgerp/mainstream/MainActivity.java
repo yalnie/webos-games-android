@@ -91,8 +91,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
         super.onCreate(savedInstanceState);
         if (!mBrokenLibraries) {
             nativeSetGameConfig(gameDir, gameMain, gameW, gameH);
-            boolean enableTouch = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
-                    .getBoolean(SettingsActivity.KEY_ENABLE_TOUCH, false);
+            boolean enableTouch = getIntent().getBooleanExtra(SettingsActivity.KEY_ENABLE_TOUCH, false);
             nativeSetTouchEnabled(enableTouch);
         }
 

@@ -40,7 +40,10 @@ public class SettingsActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         int pad = dp(16);
         row.setPadding(pad, pad, pad, pad);
-        row.setBackgroundResource(android.R.drawable.list_selector_background);
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+            row.setBackgroundResource(tv.resourceId);
+        }
         row.setClickable(true);
         row.setFocusable(true);
 
