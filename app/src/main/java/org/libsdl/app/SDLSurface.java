@@ -34,6 +34,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     protected SensorManager mSensorManager;
     protected Display mDisplay;
 
+    public static volatile boolean sTouchEnabled = false;
+
     // Keep track of the surface size to normalize touch events
     protected float mWidth, mHeight;
 
@@ -234,8 +236,40 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
             y = motionListener.getEventY(event);
 
             SDLActivity.onNativeMouse(mouseButton, action, x, y, motionListener.inRelativeMode());
+        } else if (sTouchEnabled && mWidth > 0 && mHeight > 0) {
+            switch (action) {
+                case MotionEvent.ACTION_MOVE:
+                    for (int j = 0; j < pointerCount; j++) {
+                        p = event.getPressure(j);
+                        if (p > 1.0f) p = 1.0f;
+                        SDLActivity.onNativeTouch(touchDevId, event.getPointerId(j), action,
+                                event.getX(j) / mWidth, event.getY(j) / mHeight, p);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_DOWN:
+                    i = 0;
+                    /* fall through */
+                case MotionEvent.ACTION_POINTER_UP:
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (i == -1) i = event.getActionIndex();
+                    p = event.getPressure(i);
+                    if (p > 1.0f) p = 1.0f;
+                    SDLActivity.onNativeTouch(touchDevId, event.getPointerId(i), action,
+                            event.getX(i) / mWidth, event.getY(i) / mHeight, p);
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    for (int j = 0; j < pointerCount; j++) {
+                        p = event.getPressure(j);
+                        if (p > 1.0f) p = 1.0f;
+                        SDLActivity.onNativeTouch(touchDevId, event.getPointerId(j), MotionEvent.ACTION_UP,
+                                event.getX(j) / mWidth, event.getY(j) / mHeight, p);
+                    }
+                    break;
+                default:
+                    break;
+            }
         }
-        // Touchscreen events intentionally disabled (mouse-only mode)
 
         return true;
    }

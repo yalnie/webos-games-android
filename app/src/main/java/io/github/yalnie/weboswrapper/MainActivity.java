@@ -100,6 +100,7 @@ public class MainActivity extends SDLActivity implements SensorEventListener {
             nativeSetGameConfig(gameDir, gameMain, gameW, gameH);
             boolean enableTouch = getIntent().getBooleanExtra(SettingsActivity.KEY_ENABLE_TOUCH, false);
             int fpsLimit = getIntent().getIntExtra(SettingsActivity.KEY_FPS_LIMIT, 0);
+            org.libsdl.app.SDLSurface.sTouchEnabled = enableTouch;
             nativeSetTouchEnabled(enableTouch);
             nativeSetFpsLimit(fpsLimit);
         }
