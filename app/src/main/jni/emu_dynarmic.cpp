@@ -1,8 +1,10 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <elf.h>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -20,8 +22,21 @@ namespace {
 
 constexpr uint32_t kPageSize = 4096;
 constexpr uint32_t kPageMask = kPageSize - 1;
+constexpr uint32_t kGuestHeapBase = 0x20000000u;
 constexpr uint32_t kGuestStackTop = 0xBFFF0000u;
 constexpr uint32_t kGuestStackSize = 0x00100000u; /* 1 MiB */
+constexpr uint32_t kHleStubBase = 0xF0000000u;
+constexpr uint32_t kHleStubStride = 8u; /* SVC #imm; BX LR */
+constexpr uint32_t kExitStubIdx = 0x00FFFFFFu;
+constexpr uint32_t kArmSvcBase = 0xEF000000u;
+constexpr uint32_t kArmBxLr = 0xE12FFF1Eu;
+
+/* ARM ELF relocation types */
+constexpr uint32_t kRArmAbs32 = 2;
+constexpr uint32_t kRArmCopy = 20;
+constexpr uint32_t kRArmGlobDat = 21;
+constexpr uint32_t kRArmJumpSlot = 22;
+constexpr uint32_t kRArmRelative = 23;
 
 class GuestMemory {
 public:
@@ -70,6 +85,17 @@ public:
                (static_cast<uint64_t>(Read32(addr + 4)) << 32);
     }
 
+    std::string ReadCString(uint32_t addr, size_t max_len = 256) const {
+        std::string s;
+        s.reserve(32);
+        for (size_t i = 0; i < max_len; ++i) {
+            uint8_t c = Read8(addr + static_cast<uint32_t>(i));
+            if (c == 0) break;
+            s.push_back(static_cast<char>(c));
+        }
+        return s;
+    }
+
     void Write16(uint32_t addr, uint16_t val) {
         Write8(addr, static_cast<uint8_t>(val & 0xFF));
         Write8(addr + 1, static_cast<uint8_t>((val >> 8) & 0xFF));
@@ -87,6 +113,15 @@ public:
         Write32(addr + 4, static_cast<uint32_t>(val >> 32));
     }
 
+    uint32_t Alloc(uint32_t size, uint32_t align = 8) {
+        if (size == 0) size = 1;
+        if (align == 0) align = 1;
+        heap_cursor_ = (heap_cursor_ + (align - 1)) & ~(align - 1);
+        uint32_t addr = heap_cursor_;
+        heap_cursor_ += size;
+        return addr;
+    }
+
 private:
     std::array<uint8_t, kPageSize>& EnsurePage(uint32_t page_base) {
         auto it = pages_.find(page_base);
@@ -97,11 +132,56 @@ private:
     }
 
     std::unordered_map<uint32_t, std::array<uint8_t, kPageSize>> pages_;
+    uint32_t heap_cursor_ = kGuestHeapBase;
+};
+
+class HleStubTable {
+public:
+    HleStubTable(GuestMemory& mem) : mem_(mem) {
+        /* Place an exit stub at kHleStubBase for returning from guest main() */
+        exit_stub_addr_ = kHleStubBase;
+        mem_.Write32(exit_stub_addr_, kArmSvcBase | (kExitStubIdx & 0x00FFFFFFu));
+        mem_.Write32(exit_stub_addr_ + 4, kArmBxLr);
+        next_idx_ = 1;
+    }
+
+    uint32_t GetOrCreate(const std::string& sym_name) {
+        auto it = sym_to_addr_.find(sym_name);
+        if (it != sym_to_addr_.end()) return it->second;
+
+        uint32_t idx = next_idx_++;
+        uint32_t addr = kHleStubBase + idx * kHleStubStride;
+        mem_.Write32(addr, kArmSvcBase | (idx & 0x00FFFFFFu));
+        mem_.Write32(addr + 4, kArmBxLr);
+
+        sym_to_addr_.emplace(sym_name, addr);
+        idx_to_sym_.emplace(idx, sym_name);
+        return addr;
+    }
+
+    const std::string* LookupByIndex(uint32_t idx) const {
+        auto it = idx_to_sym_.find(idx);
+        if (it == idx_to_sym_.end()) return nullptr;
+        return &it->second;
+    }
+
+    uint32_t exit_stub_addr() const { return exit_stub_addr_; }
+    size_t count() const { return idx_to_sym_.size(); }
+
+private:
+    GuestMemory& mem_;
+    uint32_t exit_stub_addr_ = kHleStubBase;
+    uint32_t next_idx_ = 1;
+    std::unordered_map<std::string, uint32_t> sym_to_addr_;
+    std::unordered_map<uint32_t, std::string> idx_to_sym_;
 };
 
 class WebOSA32Callbacks final : public Dynarmic::A32::UserCallbacks {
 public:
-    explicit WebOSA32Callbacks(GuestMemory& mem) : mem_(mem) {}
+    WebOSA32Callbacks(GuestMemory& mem, HleStubTable& stubs, uint32_t guest_argv, uint32_t guest_argc)
+        : mem_(mem), stubs_(stubs), guest_argv_(guest_argv), guest_argc_(guest_argc) {}
+
+    void SetJit(Dynarmic::A32::Jit* jit) { jit_ = jit; }
 
     uint8_t MemoryRead8(uint32_t vaddr) override { return mem_.Read8(vaddr); }
     uint16_t MemoryRead16(uint32_t vaddr) override { return mem_.Read16(vaddr); }
@@ -119,8 +199,86 @@ public:
     }
 
     void CallSVC(uint32_t swi) override {
-        LOGI("CallSVC(0x%x) - HLE trampoline table not wired yet", swi);
+        if (!jit_) {
+            halted_ = true;
+            return;
+        }
+        auto& regs = jit_->Regs();
+        if (swi == kExitStubIdx) {
+            LOGI("Guest main() returned r0=%u (0x%x)", regs[0], regs[0]);
+            exit_code_ = static_cast<int>(regs[0]);
+            halted_ = true;
+            jit_->HaltExecution();
+            return;
+        }
+
+        const std::string* sym = stubs_.LookupByIndex(swi);
+        if (!sym) {
+            LOGW("Unknown SVC 0x%x at lr=0x%08x", swi, regs[14]);
+            halted_ = true;
+            jit_->HaltExecution();
+            return;
+        }
+
+        LOGI("HLE call: %s(r0=0x%08x, r1=0x%08x, r2=0x%08x, r3=0x%08x) lr=0x%08x",
+             sym->c_str(), regs[0], regs[1], regs[2], regs[3], regs[14]);
+
+        if (*sym == "__libc_start_main") {
+            /* int __libc_start_main(main, argc, ubp_av, init, fini, rtld_fini, stack_end) */
+            uint32_t guest_main = regs[0];
+            uint32_t argc = guest_argc_;
+            uint32_t argv = guest_argv_;
+            LOGI("Entering guest main() at 0x%08x (argc=%u, argv=0x%08x)", guest_main, argc, argv);
+            regs[0] = argc;
+            regs[1] = argv;
+            regs[2] = 0; /* envp */
+            regs[14] = stubs_.exit_stub_addr();
+            pending_pc_ = guest_main;
+            has_pending_pc_ = true;
+            jit_->HaltExecution();
+            return;
+        }
+
+        if (*sym == "__cxa_atexit" || *sym == "__aeabi_atexit" || *sym == "atexit") {
+            regs[0] = 0;
+            return;
+        }
+
+        if (*sym == "malloc") {
+            regs[0] = mem_.Alloc(regs[0]);
+            return;
+        }
+
+        if (*sym == "calloc") {
+            uint32_t total = regs[0] * regs[1];
+            uint32_t ptr = mem_.Alloc(total);
+            mem_.ZeroRange(ptr, total);
+            regs[0] = ptr;
+            return;
+        }
+
+        if (*sym == "free") {
+            return;
+        }
+
+        if (*sym == "puts") {
+            std::string s = mem_.ReadCString(regs[0], 512);
+            LOGI("[guest stdout] %s", s.c_str());
+            regs[0] = static_cast<uint32_t>(s.size() + 1);
+            return;
+        }
+
+        if (*sym == "exit" || *sym == "_exit" || *sym == "abort") {
+            LOGI("Guest called %s(%u)", sym->c_str(), regs[0]);
+            exit_code_ = static_cast<int>(regs[0]);
+            halted_ = true;
+            jit_->HaltExecution();
+            return;
+        }
+
+        LOGW("Unhandled HLE import '%s' - halting emulation (r0..r3 logged above)", sym->c_str());
         halted_ = true;
+        jit_->HaltExecution();
     }
 
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
@@ -140,16 +298,85 @@ public:
     uint64_t GetTicksRemaining() override { return halted_ ? 0 : ticks_left_; }
 
     bool halted() const { return halted_; }
+    int exit_code() const { return exit_code_; }
+    bool ConsumePendingPc(uint32_t& pc_out) {
+        if (!has_pending_pc_) return false;
+        pc_out = pending_pc_;
+        has_pending_pc_ = false;
+        return true;
+    }
     void ResetSlice(uint64_t budget) { ticks_left_ = budget; }
 
 private:
     GuestMemory& mem_;
+    HleStubTable& stubs_;
+    Dynarmic::A32::Jit* jit_ = nullptr;
+    uint32_t guest_argv_ = 0;
+    uint32_t guest_argc_ = 0;
     uint64_t ticks_left_ = 1000000;
     uint64_t total_ticks_ = 0;
+    uint32_t pending_pc_ = 0;
+    bool has_pending_pc_ = false;
     bool halted_ = false;
+    int exit_code_ = 0;
 };
 
-bool LoadArm32Elf(const char* elf_path, GuestMemory& mem, uint32_t& entry_out) {
+void ApplyRelTable(GuestMemory& mem, HleStubTable& stubs, uint32_t load_bias,
+                   uint32_t rel_addr, uint32_t rel_size, uint32_t rel_ent,
+                   uint32_t symtab_addr, uint32_t strtab_addr,
+                   const char* label) {
+    if (!rel_addr || !rel_size || !rel_ent) return;
+    uint32_t count = rel_size / rel_ent;
+    uint32_t patched_rel = 0;
+    uint32_t patched_hle = 0;
+    uint32_t patched_def = 0;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t entry_addr = rel_addr + i * rel_ent;
+        uint32_t r_offset = mem.Read32(entry_addr);
+        uint32_t r_info = mem.Read32(entry_addr + 4);
+        uint32_t r_type = r_info & 0xFFu;
+        uint32_t r_sym = r_info >> 8;
+        uint32_t target = r_offset + load_bias;
+
+        if (r_type == kRArmRelative) {
+            uint32_t cur = mem.Read32(target);
+            mem.Write32(target, cur + load_bias);
+            ++patched_rel;
+            continue;
+        }
+
+        if (r_type == kRArmGlobDat || r_type == kRArmJumpSlot || r_type == kRArmAbs32 || r_type == kRArmCopy) {
+            if (r_sym == 0 || !symtab_addr || !strtab_addr) continue;
+            uint32_t sym_off = symtab_addr + r_sym * sizeof(Elf32_Sym);
+            uint32_t st_name = mem.Read32(sym_off);
+            uint32_t st_value = mem.Read32(sym_off + 4);
+            uint16_t st_shndx = mem.Read16(sym_off + 14);
+            std::string name = mem.ReadCString(strtab_addr + st_name);
+
+            if (st_shndx != SHN_UNDEF && st_value != 0) {
+                uint32_t resolved = st_value + load_bias;
+                if (r_type == kRArmAbs32) {
+                    mem.Write32(target, mem.Read32(target) + resolved);
+                } else {
+                    mem.Write32(target, resolved);
+                }
+                ++patched_def;
+            } else if (!name.empty()) {
+                uint32_t stub = stubs.GetOrCreate(name);
+                if (r_type != kRArmCopy) {
+                    mem.Write32(target, stub);
+                }
+                ++patched_hle;
+            }
+        }
+    }
+
+    LOGI("Relocations [%s]: total=%u relative=%u defined=%u hle_stubs=%u",
+         label, count, patched_rel, patched_def, patched_hle);
+}
+
+bool LoadArm32Elf(const char* elf_path, GuestMemory& mem, HleStubTable& stubs, uint32_t& entry_out) {
     FILE* f = fopen(elf_path, "rb");
     if (!f) {
         LOGE("Failed to open ELF: %s", elf_path);
@@ -179,7 +406,16 @@ bool LoadArm32Elf(const char* elf_path, GuestMemory& mem, uint32_t& entry_out) {
         return false;
     }
 
+    uint32_t load_bias = (ehdr.e_type == ET_DYN) ? 0x00400000u : 0u;
+    uint32_t dyn_vaddr = 0;
+    uint32_t dyn_memsz = 0;
+
     for (const auto& ph : phdrs) {
+        if (ph.p_type == PT_DYNAMIC) {
+            dyn_vaddr = ph.p_vaddr + load_bias;
+            dyn_memsz = ph.p_memsz;
+            continue;
+        }
         if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
         std::vector<uint8_t> buf(ph.p_filesz);
         if (ph.p_filesz > 0) {
@@ -189,17 +425,46 @@ bool LoadArm32Elf(const char* elf_path, GuestMemory& mem, uint32_t& entry_out) {
                 LOGE("Failed to read PT_LOAD segment at vaddr=0x%08x", ph.p_vaddr);
                 return false;
             }
-            mem.WriteBuffer(ph.p_vaddr, buf.data(), ph.p_filesz);
+            mem.WriteBuffer(ph.p_vaddr + load_bias, buf.data(), ph.p_filesz);
         }
         if (ph.p_memsz > ph.p_filesz) {
-            mem.ZeroRange(ph.p_vaddr + ph.p_filesz, ph.p_memsz - ph.p_filesz);
+            mem.ZeroRange(ph.p_vaddr + load_bias + ph.p_filesz, ph.p_memsz - ph.p_filesz);
         }
         LOGI("Mapped guest PT_LOAD: vaddr=0x%08x filesz=0x%x memsz=0x%x",
-             ph.p_vaddr, ph.p_filesz, ph.p_memsz);
+             ph.p_vaddr + load_bias, ph.p_filesz, ph.p_memsz);
     }
 
     fclose(f);
-    entry_out = ehdr.e_entry;
+
+    if (dyn_vaddr && dyn_memsz >= sizeof(Elf32_Dyn)) {
+        uint32_t symtab = 0, strtab = 0;
+        uint32_t rel = 0, relsz = 0, relent = sizeof(Elf32_Rel);
+        uint32_t jmprel = 0, pltrelsz = 0;
+
+        for (uint32_t off = 0; off + sizeof(Elf32_Dyn) <= dyn_memsz; off += sizeof(Elf32_Dyn)) {
+            int32_t tag = static_cast<int32_t>(mem.Read32(dyn_vaddr + off));
+            uint32_t val = mem.Read32(dyn_vaddr + off + 4);
+            if (tag == DT_NULL) break;
+            switch (tag) {
+                case DT_SYMTAB: symtab = val + load_bias; break;
+                case DT_STRTAB: strtab = val + load_bias; break;
+                case DT_REL: rel = val + load_bias; break;
+                case DT_RELSZ: relsz = val; break;
+                case DT_RELENT: if (val) relent = val; break;
+                case DT_JMPREL: jmprel = val + load_bias; break;
+                case DT_PLTRELSZ: pltrelsz = val; break;
+                default: break;
+            }
+        }
+
+        LOGI("PT_DYNAMIC: symtab=0x%08x strtab=0x%08x rel=0x%08x(0x%x) jmprel=0x%08x(0x%x)",
+             symtab, strtab, rel, relsz, jmprel, pltrelsz);
+        ApplyRelTable(mem, stubs, load_bias, rel, relsz, relent, symtab, strtab, "DT_REL");
+        ApplyRelTable(mem, stubs, load_bias, jmprel, pltrelsz, relent, symtab, strtab, "DT_JMPREL");
+        LOGI("Total HLE stubs allocated: %zu", stubs.count());
+    }
+
+    entry_out = ehdr.e_entry + load_bias;
     return true;
 }
 
@@ -209,14 +474,29 @@ extern "C" int emu_run_arm32_elf(const char* elf_path) {
     if (!elf_path || !*elf_path) return 1;
 
     GuestMemory mem;
+    HleStubTable stubs(mem);
     uint32_t entry = 0;
-    if (!LoadArm32Elf(elf_path, mem, entry)) {
+    if (!LoadArm32Elf(elf_path, mem, stubs, entry)) {
         return 1;
     }
 
     mem.ZeroRange(kGuestStackTop - kGuestStackSize, kGuestStackSize);
 
-    WebOSA32Callbacks cb(mem);
+    /* Build guest argv = { elf_path, NULL } */
+    uint32_t arg0_addr = mem.Alloc(static_cast<uint32_t>(std::strlen(elf_path) + 1));
+    mem.WriteBuffer(arg0_addr, elf_path, std::strlen(elf_path) + 1);
+    uint32_t argv_addr = mem.Alloc(8, 4);
+    mem.Write32(argv_addr, arg0_addr);
+    mem.Write32(argv_addr + 4, 0);
+
+    /* Push argc/argv/envp/auxv onto initial stack for _start */
+    uint32_t sp = kGuestStackTop - 32;
+    mem.Write32(sp + 0, 1);         /* argc = 1 */
+    mem.Write32(sp + 4, arg0_addr); /* argv[0] */
+    mem.Write32(sp + 8, 0);         /* argv[1] = NULL */
+    mem.Write32(sp + 12, 0);        /* envp[0] = NULL */
+
+    WebOSA32Callbacks cb(mem, stubs, argv_addr, 1);
     Dynarmic::ExclusiveMonitor monitor(1);
     Dynarmic::A32::UserConfig config;
     config.callbacks = &cb;
@@ -225,17 +505,39 @@ extern "C" int emu_run_arm32_elf(const char* elf_path) {
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
 
     Dynarmic::A32::Jit jit(config);
-    jit.Regs()[13] = kGuestStackTop - 16; /* SP */
-    jit.Regs()[15] = entry & ~1u;         /* PC */
+    cb.SetJit(&jit);
+
+    jit.Regs()[13] = sp;
+    jit.Regs()[14] = stubs.exit_stub_addr();
+    jit.Regs()[15] = entry & ~1u;
     if (entry & 1u) {
         jit.SetCpsr(jit.Cpsr() | (1u << 5)); /* Thumb bit */
     }
 
     LOGI("dynarmic A32 JIT initialized for %s (entry=0x%08x, sp=0x%08x)",
-         elf_path, entry, jit.Regs()[13]);
+         elf_path, entry, sp);
 
-    cb.ResetSlice(1000000);
-    jit.Run();
-    LOGI("dynarmic A32 JIT stopped at pc=0x%08x (halted=%d)", jit.Regs()[15], cb.halted() ? 1 : 0);
-    return 0;
+    for (int slice = 0; slice < 64 && !cb.halted(); ++slice) {
+        cb.ResetSlice(2000000);
+        jit.Run();
+
+        uint32_t next_pc = 0;
+        if (cb.ConsumePendingPc(next_pc)) {
+            jit.Regs()[15] = next_pc & ~1u;
+            uint32_t cpsr = jit.Cpsr();
+            if (next_pc & 1u) cpsr |= (1u << 5);
+            else cpsr &= ~(1u << 5);
+            jit.SetCpsr(cpsr);
+            continue;
+        }
+
+        if (jit.Regs()[15] == 0) {
+            LOGE("Guest jumped to NULL (pc=0x00000000, lr=0x%08x)", jit.Regs()[14]);
+            break;
+        }
+    }
+
+    LOGI("dynarmic A32 JIT stopped at pc=0x%08x (halted=%d, exit_code=%d)",
+         jit.Regs()[15], cb.halted() ? 1 : 0, cb.exit_code());
+    return cb.exit_code();
 }
