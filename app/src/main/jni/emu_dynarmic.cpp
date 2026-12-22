@@ -1,10 +1,16 @@
 #include <array>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <elf.h>
 #include <string>
+#include <sys/time.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -168,6 +174,23 @@ public:
     uint32_t exit_stub_addr() const { return exit_stub_addr_; }
     size_t count() const { return idx_to_sym_.size(); }
 
+    void DumpImports() const {
+        std::string line;
+        for (uint32_t i = 1; i < next_idx_; ++i) {
+            auto it = idx_to_sym_.find(i);
+            if (it == idx_to_sym_.end()) continue;
+            if (!line.empty() && line.size() + it->second.size() + 2 > 180) {
+                LOGI("HLE imports: %s", line.c_str());
+                line.clear();
+            }
+            if (!line.empty()) line += ", ";
+            line += it->second;
+        }
+        if (!line.empty()) {
+            LOGI("HLE imports: %s", line.c_str());
+        }
+    }
+
 private:
     GuestMemory& mem_;
     uint32_t exit_stub_addr_ = kHleStubBase;
@@ -244,7 +267,7 @@ public:
             return;
         }
 
-        if (*sym == "malloc") {
+        if (*sym == "malloc" || *sym == "_Znwj" || *sym == "_Znaj") {
             regs[0] = mem_.Alloc(regs[0]);
             return;
         }
@@ -257,9 +280,239 @@ public:
             return;
         }
 
-        if (*sym == "free") {
+        if (*sym == "free" || *sym == "_ZdlPv" || *sym == "_ZdaPv") {
             return;
         }
+
+        /* GCC C++11 static local guard variables */
+        if (*sym == "__cxa_guard_acquire") {
+            uint32_t guard_addr = regs[0];
+            uint8_t init_done = mem_.Read8(guard_addr);
+            regs[0] = init_done ? 0 : 1;
+            return;
+        }
+        if (*sym == "__cxa_guard_release") {
+            mem_.Write8(regs[0], 1);
+            return;
+        }
+        if (*sym == "__cxa_guard_abort") {
+            return;
+        }
+
+        /* GNU libstdc++ COW std::string (_Rep sits 12 bytes before _M_p: {len, cap, refcount}) */
+        auto make_gnu_string = [&](uint32_t this_ptr, const std::string& val) {
+            uint32_t len = static_cast<uint32_t>(val.size());
+            uint32_t cap = len;
+            uint32_t rep = mem_.Alloc(12 + len + 1, 4);
+            mem_.Write32(rep + 0, len);
+            mem_.Write32(rep + 4, cap);
+            mem_.Write32(rep + 8, 0); /* refcount */
+            uint32_t data = rep + 12;
+            if (len > 0) mem_.WriteBuffer(data, val.data(), len);
+            mem_.Write8(data + len, 0);
+            mem_.Write32(this_ptr, data);
+        };
+        auto read_gnu_string = [&](uint32_t this_ptr) -> std::string {
+            uint32_t data = mem_.Read32(this_ptr);
+            if (!data) return {};
+            uint32_t len = mem_.Read32(data - 12);
+            if (len > 1024 * 1024) return mem_.ReadCString(data, 4096);
+            std::string out(len, '\0');
+            for (uint32_t i = 0; i < len; ++i) {
+                out[i] = static_cast<char>(mem_.Read8(data + i));
+            }
+            return out;
+        };
+
+        if (*sym == "_ZNSsC1EPKcRKSaIcE") {
+            std::string s = regs[1] ? mem_.ReadCString(regs[1], 4096) : std::string();
+            make_gnu_string(regs[0], s);
+            LOGI("  std::string(\"%s\") -> *0x%08x", s.c_str(), regs[0]);
+            return;
+        }
+        if (*sym == "_ZNSsC1ERKSs") {
+            make_gnu_string(regs[0], read_gnu_string(regs[1]));
+            return;
+        }
+        if (*sym == "_ZNSsC1Ev") {
+            make_gnu_string(regs[0], "");
+            return;
+        }
+        if (*sym == "_ZNSsD1Ev" || *sym == "_ZNSs4_Rep10_M_destroyERKSaIcE" ||
+            *sym == "_ZNSs4_Rep10_M_disposeERKSaIcE") {
+            return;
+        }
+        if (*sym == "_ZNSsaSEPKc" || *sym == "_ZNSs6assignEPKc") {
+            make_gnu_string(regs[0], regs[1] ? mem_.ReadCString(regs[1], 4096) : std::string());
+            return;
+        }
+        if (*sym == "_ZNSsaSERKSs" || *sym == "_ZNSs6assignERKSs") {
+            make_gnu_string(regs[0], read_gnu_string(regs[1]));
+            return;
+        }
+        if (*sym == "_ZNSspLEPKc" || *sym == "_ZNSs6appendEPKc") {
+            std::string cur = read_gnu_string(regs[0]);
+            if (regs[1]) cur += mem_.ReadCString(regs[1], 4096);
+            make_gnu_string(regs[0], cur);
+            return;
+        }
+        if (*sym == "_ZNSspLERKSs" || *sym == "_ZNSs6appendERKSs") {
+            std::string cur = read_gnu_string(regs[0]);
+            cur += read_gnu_string(regs[1]);
+            make_gnu_string(regs[0], cur);
+            return;
+        }
+        if (*sym == "_ZNSs6appendEPKcj") {
+            std::string cur = read_gnu_string(regs[0]);
+            for (uint32_t i = 0; i < regs[2]; ++i) {
+                cur.push_back(static_cast<char>(mem_.Read8(regs[1] + i)));
+            }
+            make_gnu_string(regs[0], cur);
+            return;
+        }
+        if (*sym == "_ZNSspLEc") {
+            std::string cur = read_gnu_string(regs[0]);
+            cur.push_back(static_cast<char>(regs[1] & 0xFF));
+            make_gnu_string(regs[0], cur);
+            return;
+        }
+        if (*sym == "_ZNSs5clearEv") {
+            make_gnu_string(regs[0], "");
+            return;
+        }
+        if (*sym == "_ZNSs7reserveEj") {
+            return;
+        }
+        if (*sym == "_ZNKSs5c_strEv") {
+            regs[0] = mem_.Read32(regs[0]);
+            return;
+        }
+        if (*sym == "_ZNKSs4sizeEv" || *sym == "_ZNKSs6lengthEv") {
+            uint32_t data = mem_.Read32(regs[0]);
+            regs[0] = data ? mem_.Read32(data - 12) : 0;
+            return;
+        }
+        if (*sym == "_ZNKSs5emptyEv") {
+            uint32_t data = mem_.Read32(regs[0]);
+            regs[0] = (!data || mem_.Read32(data - 12) == 0) ? 1 : 0;
+            return;
+        }
+        if (*sym == "_ZNKSs7compareEPKc") {
+            std::string a = read_gnu_string(regs[0]);
+            std::string b = regs[1] ? mem_.ReadCString(regs[1], 4096) : std::string();
+            regs[0] = static_cast<uint32_t>(std::strcmp(a.c_str(), b.c_str()));
+            return;
+        }
+        if (*sym == "_ZNKSs7compareERKSs") {
+            std::string a = read_gnu_string(regs[0]);
+            std::string b = read_gnu_string(regs[1]);
+            regs[0] = static_cast<uint32_t>(std::strcmp(a.c_str(), b.c_str()));
+            return;
+        }
+
+        /* Core libc memory / string routines */
+        if (*sym == "memcpy" || *sym == "memmove" || *sym == "__aeabi_memcpy" ||
+            *sym == "__aeabi_memcpy4" || *sym == "__aeabi_memcpy8" ||
+            *sym == "__aeabi_memmove" || *sym == "__aeabi_memmove4") {
+            uint32_t dst = regs[0], src = regs[1], n = regs[2];
+            std::vector<uint8_t> tmp(n);
+            for (uint32_t i = 0; i < n; ++i) tmp[i] = mem_.Read8(src + i);
+            for (uint32_t i = 0; i < n; ++i) mem_.Write8(dst + i, tmp[i]);
+            return;
+        }
+        if (*sym == "memset" || *sym == "__aeabi_memset" || *sym == "__aeabi_memset4") {
+            uint32_t dst = regs[0], val = regs[1], n = regs[2];
+            if (sym->rfind("__aeabi_", 0) == 0) std::swap(val, n);
+            for (uint32_t i = 0; i < n; ++i) mem_.Write8(dst + i, static_cast<uint8_t>(val & 0xFF));
+            return;
+        }
+        if (*sym == "__aeabi_memclr" || *sym == "__aeabi_memclr4" || *sym == "__aeabi_memclr8") {
+            mem_.ZeroRange(regs[0], regs[1]);
+            return;
+        }
+        if (*sym == "memcmp") {
+            uint32_t a = regs[0], b = regs[1], n = regs[2];
+            int res = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                int da = mem_.Read8(a + i), db = mem_.Read8(b + i);
+                if (da != db) { res = da - db; break; }
+            }
+            regs[0] = static_cast<uint32_t>(res);
+            return;
+        }
+        if (*sym == "strlen") {
+            std::string s = mem_.ReadCString(regs[0], 65536);
+            regs[0] = static_cast<uint32_t>(s.size());
+            return;
+        }
+        if (*sym == "strcmp") {
+            std::string a = mem_.ReadCString(regs[0], 4096);
+            std::string b = mem_.ReadCString(regs[1], 4096);
+            regs[0] = static_cast<uint32_t>(std::strcmp(a.c_str(), b.c_str()));
+            return;
+        }
+        if (*sym == "strncmp") {
+            std::string a = mem_.ReadCString(regs[0], regs[2]);
+            std::string b = mem_.ReadCString(regs[1], regs[2]);
+            regs[0] = static_cast<uint32_t>(std::strncmp(a.c_str(), b.c_str(), regs[2]));
+            return;
+        }
+        if (*sym == "strcpy") {
+            std::string s = mem_.ReadCString(regs[1], 65536);
+            mem_.WriteBuffer(regs[0], s.c_str(), s.size() + 1);
+            return;
+        }
+        if (*sym == "strncpy") {
+            uint32_t dst = regs[0], src = regs[1], n = regs[2];
+            bool ended = false;
+            for (uint32_t i = 0; i < n; ++i) {
+                uint8_t c = ended ? 0 : mem_.Read8(src + i);
+                if (c == 0) ended = true;
+                mem_.Write8(dst + i, c);
+            }
+            return;
+        }
+        if (*sym == "strchr") {
+            uint32_t p = regs[0];
+            uint8_t target = static_cast<uint8_t>(regs[1] & 0xFF);
+            for (uint32_t i = 0; i < 65536; ++i) {
+                uint8_t c = mem_.Read8(p + i);
+                if (c == target) { regs[0] = p + i; return; }
+                if (c == 0) break;
+            }
+            regs[0] = 0;
+            return;
+        }
+        if (*sym == "strstr") {
+            std::string hay = mem_.ReadCString(regs[0], 65536);
+            std::string needle = mem_.ReadCString(regs[1], 4096);
+            size_t pos = hay.find(needle);
+            regs[0] = (pos == std::string::npos) ? 0 : (regs[0] + static_cast<uint32_t>(pos));
+            return;
+        }
+
+        if (*sym == "getenv") {
+            regs[0] = 0;
+            return;
+        }
+        if (*sym == "time") {
+            time_t t = time(nullptr);
+            if (regs[0]) mem_.Write32(regs[0], static_cast<uint32_t>(t));
+            regs[0] = static_cast<uint32_t>(t);
+            return;
+        }
+        if (*sym == "gettimeofday") {
+            struct timeval tv{};
+            gettimeofday(&tv, nullptr);
+            if (regs[0]) {
+                mem_.Write32(regs[0] + 0, static_cast<uint32_t>(tv.tv_sec));
+                mem_.Write32(regs[0] + 4, static_cast<uint32_t>(tv.tv_usec));
+            }
+            regs[0] = 0;
+            return;
+        }
+        if (*sym == "srand") { srand(regs[0]); return; }
+        if (*sym == "rand") { regs[0] = static_cast<uint32_t>(rand()); return; }
 
         if (*sym == "puts") {
             std::string s = mem_.ReadCString(regs[0], 512);
@@ -462,6 +715,7 @@ bool LoadArm32Elf(const char* elf_path, GuestMemory& mem, HleStubTable& stubs, u
         ApplyRelTable(mem, stubs, load_bias, rel, relsz, relent, symtab, strtab, "DT_REL");
         ApplyRelTable(mem, stubs, load_bias, jmprel, pltrelsz, relent, symtab, strtab, "DT_JMPREL");
         LOGI("Total HLE stubs allocated: %zu", stubs.count());
+        stubs.DumpImports();
     }
 
     entry_out = ehdr.e_entry + load_bias;
